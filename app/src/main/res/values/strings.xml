@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">OneTap SOS</string>
+    <string name="acc_desc">Usado apenas para carregar em Enviar no WhatsApp durante 30 segundos após um alerta SOS. Não lê nem guarda nada.</string>
+</resources>

@@ -1,0 +1,41 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="20dp">
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Números para SMS (com indicativo, separados por vírgula)" android:textStyle="bold" />
+        <EditText android:id="@+id/sms_numbers" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="+351912345678, +32470123456" android:inputType="phone" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Número WhatsApp (com indicativo)" android:textStyle="bold" />
+        <EditText android:id="@+id/wa_number" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="+351912345678" android:inputType="phone" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Mensagem (o link do mapa é acrescentado no fim)" android:textStyle="bold" />
+        <EditText android:id="@+id/message" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="textMultiLine|textCapSentences" android:minLines="2" />
+
+        <Button android:id="@+id/btn_save" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="1. Guardar" />
+        <Button android:id="@+id/btn_perms" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="2. Dar permissões (SMS e localização)" />
+        <Button android:id="@+id/btn_shortcut" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="3. Adicionar atalho SOS ao ecrã" />
+        <Button android:id="@+id/btn_accessibility" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="4. (Opcional) Envio automático no WhatsApp" />
+        <Button android:id="@+id/btn_test" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="Testar agora (envia mesmo!)" />
+
+        <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:textSize="15sp" android:lineSpacingExtra="4dp" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:textSize="13sp"
+            android:text="Alternativa ao atalho: mantenha o dedo no ecrã inicial › Widgets › OneTap SOS › Botão SOS." />
+    </LinearLayout>
+</ScrollView>
