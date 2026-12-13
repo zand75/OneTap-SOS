@@ -1,0 +1,731 @@
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneTap-SOS-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+plugins { id 'com.android.application' }
+android {
+    namespace 'pt.pedro.sos'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'pt.pedro.sos'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+package pt.pedro.sos;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.Context;
+import android.content.Intent;
+import android.widget.RemoteViews;
+
+/** Widget de ecrã inicial: um botão vermelho SOS. */
+public class SosWidget extends AppWidgetProvider {
+    @Override
+    public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+        Intent i = new Intent(ctx, SosActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(ctx, 0, i,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        for (int id : ids) {
+            RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_sos);
+            v.setOnClickPendingIntent(R.id.widget_button, pi);
+            mgr.updateAppWidget(id, v);
+        }
+    }
+}
+
+package pt.pedro.sos;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/** Ecrã de configuração. */
+public class MainActivity extends Activity {
+
+    private EditText smsField, waField, msgField;
+    private TextView status;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        smsField = findViewById(R.id.sms_numbers);
+        waField = findViewById(R.id.wa_number);
+        msgField = findViewById(R.id.message);
+        status = findViewById(R.id.status);
+
+        smsField.setText(Prefs.smsNumbers(this));
+        waField.setText(Prefs.waNumber(this));
+        msgField.setText(Prefs.message(this));
+
+        ((Button) findViewById(R.id.btn_save)).setOnClickListener(v -> save());
+        ((Button) findViewById(R.id.btn_perms)).setOnClickListener(v -> askPermissions());
+        ((Button) findViewById(R.id.btn_shortcut)).setOnClickListener(v -> addShortcut());
+        ((Button) findViewById(R.id.btn_accessibility)).setOnClickListener(v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        ((Button) findViewById(R.id.btn_test)).setOnClickListener(v -> {
+            save();
+            startActivity(new Intent(this, SosActivity.class));
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshStatus();
+    }
+
+    private void save() {
+        Prefs.get(this).edit()
+                .putString(Prefs.SMS_NUMBERS, smsField.getText().toString().trim())
+                .putString(Prefs.WA_NUMBER, waField.getText().toString().trim())
+                .putString(Prefs.MESSAGE, msgField.getText().toString().trim())
+                .apply();
+        Toast.makeText(this, "Guardado", Toast.LENGTH_SHORT).show();
+        refreshStatus();
+    }
+
+    private void askPermissions() {
+        requestPermissions(new String[]{
+                Manifest.permission.SEND_SMS,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        refreshStatus();
+    }
+
+    private void addShortcut() {
+        save();
+        ShortcutManager sm = getSystemService(ShortcutManager.class);
+        if (sm == null || !sm.isRequestPinShortcutSupported()) {
+            Toast.makeText(this, "O launcher não suporta atalhos. Use o widget \"Botão SOS\".",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(this, SosActivity.class).setAction(Intent.ACTION_VIEW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ShortcutInfo info = new ShortcutInfo.Builder(this, "sos_emergencia")
+                .setShortLabel("SOS")
+                .setLongLabel("Enviar localização de emergência")
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_sos_shortcut))
+                .setIntent(i)
+                .build();
+        sm.requestPinShortcut(info, null);
+    }
+
+    private void refreshStatus() {
+        boolean sms = checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
+        boolean loc = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean acc = WhatsAppSendService.isEnabled(this);
+        String s = (sms ? "✅" : "❌") + " Permissão SMS\n"
+                + (loc ? "✅" : "❌") + " Permissão localização precisa\n"
+                + (acc ? "✅ Envio automático no WhatsApp ativo"
+                       : "⚠️ WhatsApp: abre a conversa pronta, mas é preciso tocar em Enviar (ative o envio automático abaixo)") + "\n"
+                + (Prefs.smsList(this).length > 0 ? "✅" : "❌") + " Números SMS: " + Prefs.smsList(this).length + "\n"
+                + (Prefs.waNumber(this).isEmpty() ? "— Sem número WhatsApp" : "✅ WhatsApp: +" + Prefs.digits(Prefs.waNumber(this)));
+        status.setText(s);
+    }
+}
+
+package pt.pedro.sos;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.telephony.SmsManager;
+import android.widget.Button;
+import android.widget.TextView;
+
+import java.net.URLEncoder;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * Aberta pelo atalho / widget: obtém a localização e envia logo.
+ * Tem uma janela mínima de 3 s com botão CANCELAR (contra toques acidentais).
+ */
+public class SosActivity extends Activity implements LocationListener {
+
+    private static final long MIN_WAIT_MS = 3_000;   // tempo para cancelar
+    private static final long MAX_WAIT_MS = 20_000;  // tempo máximo à espera de GPS
+    private static final float GOOD_ACCURACY_M = 30f;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private LocationManager lm;
+    private Location best;
+    private long startedAt;
+    private boolean sent, cancelled;
+    private TextView statusView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_sos);
+        statusView = findViewById(R.id.sos_status);
+        ((Button) findViewById(R.id.btn_cancel)).setOnClickListener(v -> {
+            cancelled = true;
+            stopLocation();
+            finish();
+        });
+
+        if (Prefs.smsList(this).length == 0 && Prefs.waNumber(this).isEmpty()) {
+            startActivity(new Intent(this, MainActivity.class));
+            finish();
+            return;
+        }
+
+        if (!hasLocationPerm() || !hasSmsPerm()) {
+            requestPermissions(new String[]{
+                    Manifest.permission.SEND_SMS,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+        } else {
+            start();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        start(); // continua mesmo sem alguma permissão: envia o que for possível
+    }
+
+    private boolean hasLocationPerm() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasSmsPerm() {
+        return checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void start() {
+        startedAt = System.currentTimeMillis();
+        setStatus("A obter localização GPS…\nEnvio automático dentro de segundos.");
+        lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+
+        if (hasLocationPerm() && lm != null) {
+            // Última posição conhecida como recurso
+            for (String p : lm.getProviders(true)) {
+                try {
+                    Location l = lm.getLastKnownLocation(p);
+                    if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+                } catch (SecurityException ignored) {}
+            }
+            for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                try {
+                    if (lm.isProviderEnabled(p)) lm.requestLocationUpdates(p, 0, 0, this, Looper.getMainLooper());
+                } catch (Exception ignored) {}
+            }
+        }
+        handler.postDelayed(this::maybeSend, MIN_WAIT_MS);
+        handler.postDelayed(this::sendNow, MAX_WAIT_MS);
+    }
+
+    @Override
+    public void onLocationChanged(Location l) {
+        if (best == null || isFresher(l, best)) best = l;
+        if (best != null) {
+            setStatus("A obter localização GPS…\nPrecisão atual: ±" + Math.round(best.getAccuracy()) + " m");
+        }
+        maybeSend();
+    }
+
+    private boolean isFresher(Location n, Location o) {
+        long age = n.getTime() - o.getTime();
+        if (age > 60_000) return true;                     // muito mais recente
+        return n.getAccuracy() <= o.getAccuracy() || age > 10_000;
+    }
+
+    private void maybeSend() {
+        if (sent || cancelled) return;
+        if (System.currentTimeMillis() - startedAt < MIN_WAIT_MS) return;
+        boolean fresh = best != null && System.currentTimeMillis() - best.getTime() < 60_000;
+        if (fresh && best.getAccuracy() <= GOOD_ACCURACY_M) sendNow();
+    }
+
+    private void sendNow() {
+        if (sent || cancelled) return;
+        sent = true;
+        stopLocation();
+        findViewById(R.id.btn_cancel).setEnabled(false);
+
+        String msg = buildMessage();
+        StringBuilder report = new StringBuilder();
+
+        // 1) SMS – envio direto, sem mais toques
+        String[] numbers = Prefs.smsList(this);
+        if (numbers.length > 0) {
+            if (hasSmsPerm()) {
+                SmsManager sms = getSystemService(SmsManager.class);
+                if (sms == null) sms = SmsManager.getDefault();
+                for (String n : numbers) {
+                    try {
+                        ArrayList<String> parts = sms.divideMessage(msg);
+                        sms.sendMultipartTextMessage(n, null, parts, null, null);
+                        report.append("✅ SMS enviado para ").append(n).append('\n');
+                    } catch (Exception e) {
+                        report.append("❌ SMS falhou para ").append(n).append('\n');
+                    }
+                }
+            } else {
+                report.append("❌ Sem permissão para SMS\n");
+            }
+        }
+
+        // 2) WhatsApp – abre a conversa com a mensagem pronta
+        String wa = Prefs.digits(Prefs.waNumber(this));
+        if (!wa.isEmpty()) {
+            try {
+                Prefs.get(this).edit().putLong(Prefs.WA_PENDING_UNTIL, System.currentTimeMillis() + 30_000).apply();
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                        "https://api.whatsapp.com/send?phone=" + wa + "&text=" + URLEncoder.encode(msg, "UTF-8")));
+                String pkg = installed("com.whatsapp") ? "com.whatsapp"
+                        : installed("com.whatsapp.w4b") ? "com.whatsapp.w4b" : null;
+                if (pkg != null) i.setPackage(pkg);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                report.append(WhatsAppSendService.isEnabled(this)
+                        ? "✅ WhatsApp: a enviar automaticamente\n"
+                        : "👉 WhatsApp aberto: toque em ENVIAR\n");
+            } catch (Exception e) {
+                report.append("❌ Não foi possível abrir o WhatsApp\n");
+            }
+        }
+
+        setStatus(report.toString().trim());
+        handler.postDelayed(this::finish, 8_000);
+    }
+
+    private String buildMessage() {
+        StringBuilder sb = new StringBuilder(Prefs.message(this)).append('\n');
+        if (best != null) {
+            String lat = String.format(Locale.US, "%.6f", best.getLatitude());
+            String lon = String.format(Locale.US, "%.6f", best.getLongitude());
+            String hora = new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).format(new Date(best.getTime()));
+            sb.append("https://maps.google.com/?q=").append(lat).append(',').append(lon).append('\n')
+              .append("Precisao: +/-").append(Math.round(best.getAccuracy())).append(" m, ").append(hora);
+        } else {
+            sb.append("(Localizacao GPS indisponivel neste momento)");
+        }
+        return sb.toString();
+    }
+
+    private boolean installed(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private void stopLocation() {
+        if (lm != null) {
+            try { lm.removeUpdates(this); } catch (Exception ignored) {}
+        }
+    }
+
+    private void setStatus(String s) { statusView.setText(s); }
+
+    @Override public void onProviderEnabled(String provider) {}
+    @Override public void onProviderDisabled(String provider) {}
+    @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+    @Override
+    protected void onDestroy() {
+        // Se a app for fechada antes do envio (sem ser por CANCELAR), envia já com o que tiver
+        if (!sent && !cancelled && startedAt > 0) sendNow();
+        stopLocation();
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+}
+
+package pt.pedro.sos;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** Configuração guardada no telemóvel. */
+public final class Prefs {
+    static final String SMS_NUMBERS = "sms_numbers";
+    static final String WA_NUMBER = "wa_number";
+    static final String MESSAGE = "message";
+    static final String WA_PENDING_UNTIL = "wa_pending_until";
+
+    static final String DEFAULT_MESSAGE = "EMERGENCIA! Preciso de ajuda. Esta e a minha localizacao atual:";
+
+    private Prefs() {}
+
+    static SharedPreferences get(Context c) {
+        return c.getSharedPreferences("sos", Context.MODE_PRIVATE);
+    }
+
+    static String smsNumbers(Context c) { return get(c).getString(SMS_NUMBERS, "").trim(); }
+    static String waNumber(Context c) { return get(c).getString(WA_NUMBER, "").trim(); }
+    static String message(Context c) {
+        String m = get(c).getString(MESSAGE, "").trim();
+        return m.isEmpty() ? DEFAULT_MESSAGE : m;
+    }
+
+    /** Apenas dígitos (ex.: +351 912 345 678 -> 351912345678). */
+    static String digits(String s) { return s.replaceAll("[^0-9]", ""); }
+
+    /** Separa vários números por vírgula, ponto e vírgula ou nova linha. */
+    static String[] smsList(Context c) {
+        String raw = smsNumbers(c);
+        if (raw.isEmpty()) return new String[0];
+        String[] parts = raw.split("[,;\\n]+");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String p : parts) {
+            String n = p.trim().replaceAll("[^0-9+]", "");
+            if (!n.isEmpty()) out.add(n);
+        }
+        return out.toArray(new String[0]);
+    }
+}
+
+package pt.pedro.sos;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.provider.Settings;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.List;
+
+/**
+ * Opcional: carrega em "Enviar" no WhatsApp, mas SÓ nos 30 s seguintes
+ * a um alerta SOS desta app. Fora disso não faz nada.
+ */
+public class WhatsAppSendService extends AccessibilityService {
+
+    private static final String[] SEND_LABELS = {"Enviar", "Send", "Envoyer", "Enviar mensagem"};
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        long until = Prefs.get(this).getLong(Prefs.WA_PENDING_UNTIL, 0);
+        if (System.currentTimeMillis() > until) return;
+
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return;
+        CharSequence pkg = root.getPackageName();
+        if (pkg == null || !pkg.toString().startsWith("com.whatsapp")) return;
+
+        AccessibilityNodeInfo btn = null;
+        List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId(pkg + ":id/send");
+        if (byId != null && !byId.isEmpty()) btn = byId.get(0);
+        if (btn == null) {
+            for (String label : SEND_LABELS) {
+                List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByText(label);
+                if (l == null) continue;
+                for (AccessibilityNodeInfo n : l) {
+                    CharSequence d = n.getContentDescription();
+                    if (d != null && d.toString().equalsIgnoreCase(label)) { btn = n; break; }
+                }
+                if (btn != null) break;
+            }
+        }
+        if (btn == null) return;
+
+        AccessibilityNodeInfo target = btn;
+        while (target != null && !target.isClickable()) target = target.getParent();
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            Prefs.get(this).edit().putLong(Prefs.WA_PENDING_UNTIL, 0).apply();
+        }
+    }
+
+    @Override
+    public void onInterrupt() {}
+
+    static boolean isEnabled(Context c) {
+        String enabled = Settings.Secure.getString(c.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (enabled == null) return false;
+        String me = new ComponentName(c, WhatsAppSendService.class).flattenToString();
+        for (String s : enabled.split(":")) {
+            if (s.equalsIgnoreCase(me)) return true;
+        }
+        return false;
+    }
+}
+
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/acc_desc"
+    android:notificationTimeout="100"
+    android:packageNames="com.whatsapp,com.whatsapp.w4b" />
+
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/widget_sos"
+    android:minWidth="60dp"
+    android:minHeight="60dp"
+    android:targetCellWidth="1"
+    android:targetCellHeight="1"
+    android:previewLayout="@layout/widget_sos"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />
+
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/sos_red" />
+    <foreground android:drawable="@drawable/ic_launcher_fg" />
+</adaptive-icon>
+
+<resources>
+    <string name="app_name">OneTap SOS</string>
+    <string name="acc_desc">Usado apenas para carregar em Enviar no WhatsApp durante 30 segundos após um alerta SOS. Não lê nem guarda nada.</string>
+</resources>
+
+<resources><color name="sos_red">#D50000</color></resources>
+
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:padding="4dp">
+    <TextView android:id="@+id/widget_button"
+        android:layout_width="64dp" android:layout_height="64dp"
+        android:layout_gravity="center"
+        android:background="@drawable/widget_bg"
+        android:gravity="center"
+        android:text="SOS" android:textColor="#FFFFFF"
+        android:textSize="20sp" android:textStyle="bold" />
+</FrameLayout>
+
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="20dp">
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Números para SMS (com indicativo, separados por vírgula)" android:textStyle="bold" />
+        <EditText android:id="@+id/sms_numbers" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="+351912345678, +32470123456" android:inputType="phone" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Número WhatsApp (com indicativo)" android:textStyle="bold" />
+        <EditText android:id="@+id/wa_number" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="+351912345678" android:inputType="phone" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Mensagem (o link do mapa é acrescentado no fim)" android:textStyle="bold" />
+        <EditText android:id="@+id/message" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="textMultiLine|textCapSentences" android:minLines="2" />
+
+        <Button android:id="@+id/btn_save" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="1. Guardar" />
+        <Button android:id="@+id/btn_perms" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="2. Dar permissões (SMS e localização)" />
+        <Button android:id="@+id/btn_shortcut" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="3. Adicionar atalho SOS ao ecrã" />
+        <Button android:id="@+id/btn_accessibility" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="4. (Opcional) Envio automático no WhatsApp" />
+        <Button android:id="@+id/btn_test" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="Testar agora (envia mesmo!)" />
+
+        <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:textSize="15sp" android:lineSpacingExtra="4dp" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:textSize="13sp"
+            android:text="Alternativa ao atalho: mantenha o dedo no ecrã inicial › Widgets › OneTap SOS › Botão SOS." />
+    </LinearLayout>
+</ScrollView>
+
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center"
+    android:background="#B71C1C" android:padding="24dp">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="SOS" android:textColor="#FFFFFF" android:textSize="64sp" android:textStyle="bold" />
+    <TextView android:id="@+id/sos_status"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="24dp" android:gravity="center"
+        android:textColor="#FFFFFF" android:textSize="20sp" />
+    <Button android:id="@+id/btn_cancel"
+        android:layout_width="match_parent" android:layout_height="72dp"
+        android:layout_marginTop="40dp"
+        android:text="CANCELAR" android:textSize="22sp" />
+</LinearLayout>
+
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#D50000" android:pathData="M12,0a12,12 0 1,0 0.01,0z"/>
+    <group android:scaleX="0.6" android:scaleY="0.6" android:pivotX="12" android:pivotY="12">
+        <path android:fillColor="#FFFFFF" android:pathData="M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"/>
+    </group>
+</vector>
+
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:scaleX="0.45" android:scaleY="0.45" android:pivotX="12" android:pivotY="12">
+        <path android:fillColor="#FFFFFF" android:pathData="M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"/>
+    </group>
+</vector>
+
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#D50000" />
+    <stroke android:width="3dp" android:color="#FFFFFF" />
+</shape>
+
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SosActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="pt.pedro.sos.emergencia"
+            android:label="SOS"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <receiver
+            android:name=".SosWidget"
+            android:exported="true"
+            android:label="Botão SOS">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sos_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".WhatsAppSendService"
+            android:exported="false"
+            android:label="OneTap SOS – envio automático WhatsApp"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
+        </service>
+    </application>
+</manifest>
+
+plugins { id 'com.android.application' version '8.5.2' apply false }
+
+org.gradle.jvmargs=-Xmx2048m
+android.useAndroidX=false
+
+# OneTap SOS (Android)
+
+Um toque no atalho (ou widget) **SOS** → obtém a posição GPS → envia SMS automaticamente + abre o WhatsApp com a mensagem e o link do Google Maps.
+
+## Compilar o .apk (GitHub, ~5 min)
+1. Em github.com → **New repository** (pode ser privado) → `sos-localizacao`.
+2. **Add file › Upload files** → arrastar o *conteúdo* desta pasta (incluindo a pasta `.github`) → Commit.
+   - Se o upload ignorar a pasta `.github`: **Add file › Create new file**, nome `.github/workflows/build.yml`, e colar o conteúdo desse ficheiro.
+3. Separador **Actions** → "Compilar APK" corre sozinho → quando ficar verde, abrir a execução → **Artifacts › OneTap-SOS-apk** (zip com `app-debug.apk`).
+
+## Instalar e configurar
+1. Passar o `.apk` para o telemóvel e abrir (permitir "instalar apps desconhecidas").
+   - Android 13+: se as permissões de SMS/Acessibilidade aparecerem bloqueadas ("definição restrita"): Definições › Apps › OneTap SOS › ⋮ › **Permitir definições restritas**.
+2. Abrir a app e seguir os botões 1 → 4:
+   - Números com indicativo (`+351…`). Vários SMS separados por vírgula.
+   - **3. Adicionar atalho SOS ao ecrã** (ou usar o widget "Botão SOS").
+   - **4. (Opcional)** Acessibilidade › OneTap SOS – envio automático WhatsApp → Ativar. Sem isto o WhatsApp abre a conversa pronta mas é preciso tocar em Enviar.
+3. Fazer um teste com um contacto de confiança.
+
+## Como funciona o toque
+- Ecrã vermelho com **CANCELAR** durante 3 s (contra toques acidentais).
+- Envia logo que o GPS tenha precisão ≤ 30 m, ou ao fim de 20 s com a melhor posição disponível (ou a última conhecida). Sem posição, envia na mesma a avisar.
+- SMS: envio direto, funciona sem internet (só rede móvel).
+- WhatsApp: precisa de internet.
+
+## Limitações
+- O WhatsApp não permite envio 100 % automático por apps externas; o envio automático usa a Acessibilidade e pode deixar de funcionar se o WhatsApp mudar o botão.
+- Localização ligada no telemóvel é necessária para GPS.
+- Não substitui o 112.
+
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+rootProject.name = "OneTapSOS"
+include ':app'
